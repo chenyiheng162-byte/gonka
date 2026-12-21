@@ -176,6 +176,10 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		return nil, nil
 	}
 
+	// Close funding even if settlement fails and the chain advances.
+	if err := k.WorkOpenEpoch.Remove(ctx); err != nil {
+		return nil, err
+	}
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	blockHeight := sdkCtx.BlockHeight()
@@ -235,11 +239,11 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	rewardAmount = bitcoinResult.Amount
 	governanceRewardAmount = bitcoinResult.GovernanceAmount
 
-	// Use CacheContext so all current-epoch state mutations are atomic.
-	// If any step fails (minting, balance resets, settle writes),
-	// nothing is committed and the caller sees a clean error with no partial state.
-	// Old settle cleanup runs after commit on the real context.
+	// Commit payouts and balance resets together. Funding stays closed on failure.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
+	if err := k.applyAdditionalWorkCoins(cacheCtx, currentEpochIndex, allParticipants, amounts, params.TokenomicsParams.GetWorkCoinsBurnRateBps()); err != nil {
+		k.LogError("Skipping additional work coins", types.Settle, "epoch", currentEpochIndex, "error", err)
+	}
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
 	if err != nil {
