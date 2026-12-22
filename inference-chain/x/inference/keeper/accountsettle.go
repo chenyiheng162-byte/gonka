@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math/bits"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 	"github.com/productscience/inference/x/inference/calculations"
@@ -177,9 +177,11 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	}
 
 	// Close funding even if settlement fails and the chain advances.
-	if err := k.WorkOpenEpoch.Remove(ctx); err != nil {
-		return nil, err
+	closeErr := k.WorkOpenEpoch.Remove(ctx)
+	if closeErr != nil {
+		k.LogError("Failed to close work funding", types.Settle, "epoch", currentEpochIndex, "error", closeErr)
 	}
+
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	blockHeight := sdkCtx.BlockHeight()
@@ -239,10 +241,15 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	rewardAmount = bitcoinResult.Amount
 	governanceRewardAmount = bitcoinResult.GovernanceAmount
 
-	// Commit payouts and balance resets together. Funding stays closed on failure.
+	// Commit payouts and balance resets together.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
-	if err := k.applyAdditionalWorkCoins(cacheCtx, currentEpochIndex, allParticipants, amounts, params.TokenomicsParams.GetWorkCoinsBurnRateBps()); err != nil {
-		k.LogError("Skipping additional work coins", types.Settle, "epoch", currentEpochIndex, "error", err)
+	if closeErr == nil {
+		if err := k.applyAdditionalWorkCoins(
+			cacheCtx, currentEpochIndex, allParticipants, amounts,
+			params.TokenomicsParams.GetWorkCoinsBurnRateBps(),
+		); err != nil {
+			k.LogError("Failed to distribute additional work coins", types.Settle, "epoch", currentEpochIndex, "error", err)
+		}
 	}
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
